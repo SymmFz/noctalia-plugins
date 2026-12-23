@@ -1,0 +1,31 @@
+{
+  "settings": {
+    "config_path": {
+      "label": "Waywallen config.toml path (optional)",
+      "description": "Override the path to Waywallen's config.toml. Leave empty to auto-detect native (~/.config/waywallen/config.toml) or Flatpak (~/.var/app/<flatpak_id>/config/waywallen/config.toml)."
+    },
+    "flatpak_id": {
+      "label": "Flatpak app ID",
+      "description": "Flatpak application ID used when Flatpak Waywallen is detected."
+    },
+    "output_name": {
+      "label": "Target display (optional)",
+      "description": "Connector name (e.g. eDP-1) to track when multiple displays exist. Leave empty to use global last_wallpaper (saves one waywallen-switch call)."
+    },
+    "video_seek_seconds": {
+      "label": "Video frame timestamp (seconds)",
+      "description": "Timestamp captured when extracting a still frame from video wallpapers."
+    },
+    "yield_wallpaper": {
+      "label": "Hide Noctalia wallpaper layer",
+      "description": "Disable Noctalia's own wallpaper surface while Waywallen runs. Leave off if [wallpaper] enabled = false."
+    },
+    "restore_on_disable": {
+      "label": "Restore previous wallpaper on suspend/disable",
+      "description": "Restore Noctalia's wallpaper path recorded before this plugin started."
+    },
+    "glyph": {
+      "label": "Bar icon"
+    }
+  }
+}

@@ -1,0 +1,68 @@
+id = "symmfz/waywallen-colors"
+name = "Waywallen Colors"
+version = "1.2.0"
+plugin_api = 24
+author = "symmfz"
+license = "MIT"
+icon = "palette"
+description = "Event-driven color palette sync from Waywallen (native or Flatpak) to Noctalia using ffmpeg and waywallen-switch."
+tags = ["wallpaper", "theming", "colors"]
+dependencies = ["python3", "ffmpeg"]
+
+[[setting]]
+key = "config_path"
+type = "string"
+label_key = "settings.config_path.label"
+description_key = "settings.config_path.description"
+default = ""
+
+[[setting]]
+key = "flatpak_id"
+type = "string"
+label_key = "settings.flatpak_id.label"
+description_key = "settings.flatpak_id.description"
+default = "org.waywallen.waywallen"
+
+[[setting]]
+key = "output_name"
+type = "string"
+label_key = "settings.output_name.label"
+description_key = "settings.output_name.description"
+default = ""
+
+[[setting]]
+key = "video_seek_seconds"
+type = "double"
+label_key = "settings.video_seek_seconds.label"
+description_key = "settings.video_seek_seconds.description"
+default = 1.0
+min = 0.0
+max = 60.0
+
+[[setting]]
+key = "yield_wallpaper"
+type = "bool"
+label_key = "settings.yield_wallpaper.label"
+description_key = "settings.yield_wallpaper.description"
+default = false
+
+[[setting]]
+key = "restore_on_disable"
+type = "bool"
+label_key = "settings.restore_on_disable.label"
+description_key = "settings.restore_on_disable.description"
+default = false
+
+[[service]]
+id = "service"
+entry = "service.luau"
+
+[[widget]]
+id = "widget"
+entry = "widget.luau"
+
+  [[widget.setting]]
+  key = "glyph"
+  type = "glyph"
+  label_key = "settings.glyph.label"
+  default = "palette"

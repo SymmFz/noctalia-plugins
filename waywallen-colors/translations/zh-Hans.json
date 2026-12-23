@@ -1,0 +1,31 @@
+{
+  "settings": {
+    "config_path": {
+      "label": "Waywallen config.toml 路径（可选）",
+      "description": "自定义 Waywallen 的 config.toml 路径。留空时自动检测原生版（~/.config/waywallen/config.toml）或 Flatpak 版（~/.var/app/<flatpak_id>/config/waywallen/config.toml）。"
+    },
+    "flatpak_id": {
+      "label": "Flatpak 应用 ID",
+      "description": "检测到 Flatpak 版 Waywallen 时使用的应用 ID。"
+    },
+    "output_name": {
+      "label": "目标显示器（可选）",
+      "description": "多屏时指定输出名（如 eDP-1）。留空则直接读全局 last_wallpaper（少一次 waywallen-switch 调用）。"
+    },
+    "video_seek_seconds": {
+      "label": "视频抽帧时间点（秒）",
+      "description": "从视频壁纸中抽取静态帧用于取色的时间位置。"
+    },
+    "yield_wallpaper": {
+      "label": "隐藏 Noctalia 壁纸层",
+      "description": "运行期间让出 Noctalia 自有壁纸层。若已在设置中关闭 [wallpaper] enabled = false，保持关闭即可。"
+    },
+    "restore_on_disable": {
+      "label": "暂停或禁用时恢复原壁纸",
+      "description": "在暂停同步或禁用插件时恢复之前的 Noctalia 壁纸路径。"
+    },
+    "glyph": {
+      "label": "状态栏图标"
+    }
+  }
+}

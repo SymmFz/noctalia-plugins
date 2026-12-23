@@ -1,0 +1,16 @@
+# Noctalia plugins catalog.
+# Generated index matching Noctalia v5 source repository conventions.
+# Keep one [[plugin]] row per plugin subdirectory.
+
+[[plugin]]
+id = "symmfz/waywallen-colors"
+name = "Waywallen Colors"
+version = "1.2.0"
+author = "symmfz"
+license = "MIT"
+icon = "palette"
+description = "Event-driven color palette sync from Waywallen (native or Flatpak) to Noctalia using ffmpeg and waywallen-switch."
+deprecated = false
+plugin_api = 24
+tags = ["wallpaper", "theming", "colors"]
+dependencies = ["python3", "ffmpeg"]

@@ -1,0 +1,138 @@
+name: Validate plugins
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Validate repository structure, manifests, translations, and catalog
+        run: |
+          python3 - <<'EOF'
+          import json
+          import py_compile
+          import re
+          import sys
+          import tomllib
+          from pathlib import Path
+
+          SEMVER = re.compile(r"^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$")
+          REQUIRED_MANIFEST = ("id", "name", "version", "plugin_api", "author", "license", "description")
+          REQUIRED_FILES = ("plugin.toml", "README.md", "thumbnail.webp", "translations/en.json")
+
+          root = Path(".")
+          errors = []
+
+          def lookup_dotted(data, key):
+              if key in data:
+                  return True
+              cur = data
+              for part in key.split("."):
+                  if not isinstance(cur, dict) or part not in cur:
+                      return False
+                  cur = cur[part]
+              return True
+
+          catalog_path = root / "catalog.toml"
+          if not catalog_path.is_file():
+              errors.append("missing catalog.toml at repo root")
+              catalog_rows = {}
+          else:
+              cat = tomllib.loads(catalog_path.read_text(encoding="utf-8"))
+              catalog_rows = {row["id"]: row for row in cat.get("plugin", []) if "id" in row}
+
+          plugin_dirs = sorted(
+              p for p in root.iterdir()
+              if p.is_dir() and not p.name.startswith(".") and (p / "plugin.toml").is_file()
+          )
+          if not plugin_dirs:
+              errors.append("no plugin directories found")
+
+          seen_ids = set()
+          for pdir in plugin_dirs:
+              for req in REQUIRED_FILES:
+                  if not (pdir / req).is_file():
+                      errors.append(f"{pdir.name}: missing {req}")
+
+              manifest = tomllib.loads((pdir / "plugin.toml").read_text(encoding="utf-8"))
+              for field in REQUIRED_MANIFEST:
+                  if field not in manifest or manifest[field] in ("", None):
+                      errors.append(f"{pdir.name}: missing manifest field '{field}'")
+
+              pid = manifest.get("id", "")
+              if "/" not in pid:
+                  errors.append(f"{pdir.name}: id '{pid}' must be '<author>/<plugin>'")
+              else:
+                  author_part, slug_part = pid.split("/", 1)
+                  if slug_part != pdir.name:
+                      errors.append(f"{pdir.name}: id slug '{slug_part}' != directory name '{pdir.name}'")
+                  if manifest.get("author") and manifest["author"] != author_part:
+                      errors.append(f"{pdir.name}: author '{manifest['author']}' != id prefix '{author_part}'")
+              seen_ids.add(pid)
+
+              ver = str(manifest.get("version", ""))
+              if not SEMVER.match(ver):
+                  errors.append(f"{pdir.name}: invalid semver '{ver}'")
+
+              api = manifest.get("plugin_api")
+              if not isinstance(api, int) or api < 1:
+                  errors.append(f"{pdir.name}: invalid plugin_api '{api}'")
+
+              # Verify referenced entry scripts exist
+              for etype in ("widget", "panel", "shortcut", "service", "desktop_widget", "launcher_provider", "layer"):
+                  for entry in manifest.get(etype, []):
+                      script = entry.get("entry")
+                      if script and not (pdir / script).is_file():
+                          errors.append(f"{pdir.name}: missing entry script '{script}'")
+
+              # Verify translation keys exist in translations/en.json
+              en_path = pdir / "translations" / "en.json"
+              if en_path.is_file():
+                  en = json.loads(en_path.read_text(encoding="utf-8"))
+                  settings = list(manifest.get("setting", []))
+                  for etype in ("widget", "panel", "shortcut", "service", "desktop_widget", "launcher_provider", "layer"):
+                      for entry in manifest.get(etype, []):
+                          settings.extend(entry.get("setting", []))
+                  for s in settings:
+                      for kfield in ("label_key", "description_key"):
+                          key = s.get(kfield)
+                          if key and not lookup_dotted(en, key):
+                              errors.append(f"{pdir.name}: missing translation key '{key}' in en.json")
+
+              # Validate JSON files
+              for jf in (pdir / "translations").glob("*.json"):
+                  json.loads(jf.read_text(encoding="utf-8"))
+
+              # Validate Python scripts compile cleanly
+              for pyf in pdir.glob("*.py"):
+                  py_compile.compile(str(pyf), doraise=True)
+
+              # Verify catalog.toml matches plugin.toml
+              crow = catalog_rows.get(pid)
+              if crow is None:
+                  errors.append(f"{pdir.name}: '{pid}' missing from catalog.toml")
+              else:
+                  for key in ("name", "version", "author", "license", "plugin_api"):
+                      if crow.get(key) != manifest.get(key):
+                          errors.append(f"{pdir.name}: catalog '{key}' ({crow.get(key)!r}) != manifest ({manifest.get(key)!r})")
+
+          for cid in sorted(set(catalog_rows) - seen_ids):
+              errors.append(f"catalog.toml references missing plugin '{cid}'")
+
+          if errors:
+              print("Validation failed:", file=sys.stderr)
+              for e in errors:
+                  print(f"  - {e}", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"Validated {len(plugin_dirs)} plugin(s) cleanly.")
+          EOF
