@@ -16,6 +16,14 @@
       "label": "Video frame timestamp (seconds)",
       "description": "Timestamp captured when extracting a still frame from video wallpapers."
     },
+    "auto_theme_mode": {
+      "label": "Auto switch dark/light mode from wallpaper",
+      "description": "Automatically switch Noctalia between dark and light theme modes based on the active wallpaper's perceived brightness."
+    },
+    "notify_on_sync": {
+      "label": "Notify on palette sync",
+      "description": "Show a desktop notification whenever a new Waywallen wallpaper is synced to Noctalia."
+    },
     "yield_wallpaper": {
       "label": "Hide Noctalia wallpaper layer",
       "description": "Disable Noctalia's own wallpaper surface while Waywallen runs. Leave off if [wallpaper] enabled = false."

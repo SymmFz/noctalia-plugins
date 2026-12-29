@@ -16,6 +16,14 @@
       "label": "视频抽帧时间点（秒）",
       "description": "从视频壁纸中抽取静态帧用于取色的时间位置。"
     },
+    "auto_theme_mode": {
+      "label": "按壁纸明暗自动切换深浅色模式",
+      "description": "根据当前壁纸的感知亮度自动切换 Noctalia 的深色/浅色主题模式。"
+    },
+    "notify_on_sync": {
+      "label": "取色同步后发送通知",
+      "description": "每次成功将新的 Waywallen 壁纸同步给 Noctalia 时弹出桌面通知。"
+    },
     "yield_wallpaper": {
       "label": "隐藏 Noctalia 壁纸层",
       "description": "运行期间让出 Noctalia 自有壁纸层。若已在设置中关闭 [wallpaper] enabled = false，保持关闭即可。"

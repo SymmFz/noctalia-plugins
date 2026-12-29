@@ -2,7 +2,7 @@
 
 Event-driven color palette sync from [Waywallen](https://github.com/waywallen/waywallen) (native or Flatpak) to [Noctalia](https://github.com/noctalia-dev/noctalia) using `ffmpeg` and `waywallen-switch`.
 
-It watches Waywallen's `config.toml` via `inotifywait` with zero polling wakeups, resolves the active wallpaper via `waywallen-switch --json`, prepares a static image (original image, `ffmpeg` video frame, or `preview.gif` frame 0), and passes it to `noctalia.setWallpaper()` so Noctalia's palette generator and templates follow your wallpaper automatically — even when `[wallpaper] enabled = false`.
+It watches Waywallen's `config.toml` via `inotifywait` with zero polling wakeups, resolves the active wallpaper via `waywallen-switch --json`, normalizes every wallpaper type (`image`, `video`, `scene`, `web`, `gltf`) through `ffmpeg` into a lightweight cached JPEG (automatically cropped to the visible display viewport when Waywallen uses `preserve_aspect_crop`), and passes it to `noctalia.setWallpaper()` so Noctalia's palette generator and templates follow your wallpaper automatically — even when `[wallpaper] enabled = false`.
 
 ## Plugin
 
@@ -50,6 +50,8 @@ Native vs Flatpak auto-detection:
 | `flatpak_id` | `string` | `"org.waywallen.waywallen"` | Flatpak application ID used when invoking `waywallen-switch` via Flatpak. |
 | `output_name` | `string` | `""` | Display connector name (e.g. `eDP-1`) to follow on multi-monitor setups. Leave empty to read `[global] last_wallpaper` (saves one `waywallen-switch` call). |
 | `video_seek_seconds` | `double` | `1.0` | Timestamp in seconds used when extracting a frame from video wallpapers. |
+| `auto_theme_mode` | `bool` | `false` | Automatically switch Noctalia between dark and light theme modes based on the active wallpaper's perceived luminance. |
+| `notify_on_sync` | `bool` | `false` | Show a desktop notification whenever a new wallpaper palette is synced. |
 | `yield_wallpaper` | `bool` | `false` | Hide Noctalia's own wallpaper surface while Waywallen runs. Leave off if `[wallpaper] enabled = false`. |
 | `restore_on_disable` | `bool` | `false` | Restore the Noctalia wallpaper path captured before syncing when paused or disabled. |
 
@@ -73,7 +75,9 @@ noctalia msg plugin symmfz/waywallen-colors:service all status
 ## Notes
 
 - Calls `noctalia.setWallpaper(path)`, which updates Noctalia's persisted wallpaper path so palette generation and templates follow Waywallen. If you want a separate lock screen wallpaper, configure it separately in Noctalia.
-- Reads `config.toml` directly in Luau before invoking Python so unrelated writes (such as volume or pause rule updates) do not spawn subprocesses.
+- All wallpaper types (including static images in formats like AVIF/JXL/HEIC/TIFF/animated WebP/GIF, multi-megapixel ultrawide images, and Flatpak document-portal or sandbox paths) are normalized via `ffmpeg` to a <=640 px cached JPEG, keeping Noctalia palette extraction fast and reliable.
+- When Waywallen's `[global.layout]` uses `fillmode = "preserve_aspect_crop"`, `image` and `video` stills are automatically cropped to match the target display's visible region before palette extraction.
+- Reads `config.toml` wallpaper IDs and layout fields directly in Luau before invoking Python so unrelated writes (such as volume or pause rule updates) do not spawn subprocesses, while queuing any rapid wallpaper switches that arrive mid-sync.
 - Passes arguments via argv arrays (no shell interpolation in `extract_still.py` or `noctalia.runAsync`), so paths containing spaces and Flatpak document portal paths (`/run/user/<uid>/doc/...`) work safely.
 - Only one cached JPEG is kept inside the plugin's data directory; older stills are removed automatically after each update.
 - No network access.

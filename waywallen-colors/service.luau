@@ -1,21 +1,26 @@
 --!nonstrict
 -- Waywallen Colors: event-driven headless service supporting both native and
 -- Flatpak Waywallen. Watches config.toml's directory via `inotifywait` (zero
--- polling wakeups), reads `last_wallpaper` in Luau to ignore unrelated writes,
--- invokes `extract_still.py` (stdlib + waywallen-switch + ffmpeg) only when the
--- active wallpaper changes, and hands the still to `noctalia.setWallpaper()`.
+-- polling wakeups), reads wallpaper/layout state in Luau to ignore unrelated
+-- writes, invokes `extract_still.py` (stdlib + waywallen-switch + ffmpeg) only
+-- when the active wallpaper or layout changes, and hands a lightweight cached
+-- JPEG still to `noctalia.setWallpaper()`.
 
 local STATUS_KEY = "waywallen-colors.status"
 local SUSPEND_KEY = "waywallen-colors.suspend"
 local SYNC_REQ_KEY = "waywallen-colors.sync-request"
 
 local DEFAULT_FLATPAK_ID = "org.waywallen.waywallen"
+local LUMA_DARK_THRESHOLD = 0.45
 
 local inFlight = false
+local pendingSync = false
+local pendingForce = false
 local watchingDir = nil
-local lastWallpaperId = nil
+local lastWatchSig = nil
 local lastConfigKey = nil
 local lastStill = nil
+local lastThemeMode = nil
 local savedWallpaper = {}
 local captureDone = false
 local yielded = {}
@@ -67,27 +72,57 @@ local function flatpakId()
 	return cfgString("flatpak_id", DEFAULT_FLATPAK_ID)
 end
 
--- Extract `[global] last_wallpaper` directly from config.toml in Luau so
--- unrelated writes (volume, pause rules, etc.) never spawn a subprocess.
-local function readGlobalWallpaperId(path)
+-- Extract wallpaper IDs and layout settings directly from config.toml in Luau
+-- so unrelated writes (volume, pause rules, filters, etc.) never spawn Python.
+local function readConfigWatchState(path)
 	local content = noctalia.readFile(path)
 	if type(content) ~= "string" then
 		return nil
 	end
-	local inGlobal = false
+	local globalId = nil
+	local hasAnyWp = false
+	local tokens = {}
+	local section = ""
+
 	for line in content:gmatch("[^\r\n]+") do
-		local section = line:match("^%s*%[([^%]]+)%]%s*$")
-		if section then
-			inGlobal = (section == "global")
-		elseif inGlobal then
+		local sec = line:match("^%s*%[([^%]]+)%]%s*$")
+		if sec then
+			section = sec
+		elseif section == "global" then
 			local id = line:match("^%s*last_wallpaper%s*=%s*\"([^\"]+)\"")
 				or line:match("^%s*last_wallpaper%s*=%s*(%d+)")
 			if id and id ~= "" then
-				return id
+				globalId = id
+				hasAnyWp = true
+				table.insert(tokens, "g:" .. id)
+			end
+		elseif section:match("^display%.[^%.]+$") then
+			local id = line:match("^%s*last_wallpaper%s*=%s*\"([^\"]+)\"")
+				or line:match("^%s*last_wallpaper%s*=%s*(%d+)")
+			if id and id ~= "" then
+				hasAnyWp = true
+				table.insert(tokens, "d:" .. section .. "=" .. id)
+			end
+		elseif section == "global.layout"
+			or section == "global.layout.location"
+			or section:match("^display%..*%.layout")
+		then
+			local k, v = line:match("^%s*([%w_]+)%s*=%s*\"([^\"]+)\"")
+			if not k then
+				k, v = line:match("^%s*([%w_]+)%s*=%s*([%d%.%-]+)")
+			end
+			if k == "fillmode" or k == "align" or k == "rotation" or k == "x" or k == "y" then
+				table.insert(tokens, "l:" .. section .. "." .. k .. "=" .. v)
 			end
 		end
 	end
-	return nil
+
+	table.sort(tokens)
+	return {
+		globalId = globalId,
+		hasAnyWp = hasAnyWp,
+		signature = table.concat(tokens, "|"),
+	}
 end
 
 -- Auto-detect native or Flatpak Waywallen config unless explicitly overridden.
@@ -112,7 +147,8 @@ local function configPath()
 	for _, candidate in ipairs({ nativeCfg, flatpakCfg }) do
 		local info = noctalia.fileInfo(candidate)
 		if type(info) == "table" then
-			local hasWp = readGlobalWallpaperId(candidate) ~= nil
+			local watchState = readConfigWatchState(candidate)
+			local hasWp = watchState ~= nil and watchState.hasAnyWp == true
 			local mtime = tonumber(info.mtime) or 0
 			if bestPath == nil
 				or (hasWp and not bestHasWp)
@@ -147,6 +183,14 @@ local function videoSeekSeconds()
 	return v
 end
 
+local function autoThemeMode()
+	return cfgBool("auto_theme_mode", false)
+end
+
+local function notifyOnSync()
+	return cfgBool("notify_on_sync", false)
+end
+
 local function yieldEnabled()
 	return cfgBool("yield_wallpaper", false)
 end
@@ -157,6 +201,45 @@ end
 
 local function isSuspended()
 	return noctalia.state.get(SUSPEND_KEY) == true
+end
+
+local function targetOutputAspect(targetOut)
+	if type(noctalia.outputs) ~= "function" then
+		return ""
+	end
+	local outputs = noctalia.outputs()
+	if type(outputs) ~= "table" then
+		return ""
+	end
+	local focused = nil
+	if targetOut == "" and type(noctalia.focusedOutputName) == "function" then
+		local ok, name = pcall(noctalia.focusedOutputName)
+		if ok and type(name) == "string" and name ~= "" then
+			focused = name
+		end
+	end
+	local chosen = nil
+	local fallback = nil
+	for _, out in ipairs(outputs) do
+		local w = tonumber(out.width) or 0
+		local h = tonumber(out.height) or 0
+		if w > 0 and h > 0 then
+			if not fallback then
+				fallback = out
+			end
+			if targetOut ~= "" and out.name == targetOut then
+				chosen = out
+				break
+			elseif targetOut == "" and focused ~= nil and out.name == focused then
+				chosen = out
+			end
+		end
+	end
+	local out = chosen or fallback
+	if not out then
+		return ""
+	end
+	return tostring(math.floor(out.width)) .. ":" .. tostring(math.floor(out.height))
 end
 
 local function publish()
@@ -228,17 +311,67 @@ local function restoreWallpaper()
 	end
 end
 
-local function settingsKey(path)
+local function settingsKey(path, aspect)
 	return table.concat({
 		path,
 		flatpakId(),
 		outputName(),
 		tostring(videoSeekSeconds()),
+		tostring(autoThemeMode()),
+		aspect,
 	}, "|")
 end
 
-local function runSync(force)
+local function applyAutoThemeMode(luma, force)
+	if not autoThemeMode() then
+		lastThemeMode = nil
+		return
+	end
+	if type(luma) ~= "number" then
+		return
+	end
+	local desired = (luma < LUMA_DARK_THRESHOLD) and "dark" or "light"
+	if force or desired ~= lastThemeMode then
+		lastThemeMode = desired
+		noctalia.runAsync({ "noctalia", "msg", "theme-mode-set", desired }, function() end, 5000)
+	end
+end
+
+local function maybeNotifySynced(appliedTitle, wtype, source)
+	if not notifyOnSync() or type(noctalia.notify) ~= "function" then
+		return
+	end
+	local meta = {}
+	if wtype ~= "" then
+		table.insert(meta, wtype)
+	end
+	if source ~= "" and source ~= wtype then
+		table.insert(meta, source)
+	end
+	local body = appliedTitle
+	if #meta > 0 then
+		body = appliedTitle .. " (" .. table.concat(meta, " / ") .. ")"
+	end
+	noctalia.notify("Waywallen Colors", body)
+end
+
+local runSync
+
+local function finishInFlight()
+	inFlight = false
+	if pendingSync then
+		local nextForce = pendingForce
+		pendingSync = false
+		pendingForce = false
+		runSync(nextForce)
+	end
+end
+
+runSync = function(force)
 	if isSuspended() then
+		pendingSync = false
+		pendingForce = false
+		lastThemeMode = nil
 		restoreYield()
 		if force then
 			restoreWallpaper()
@@ -255,16 +388,24 @@ local function runSync(force)
 		restoreYield()
 	end
 
-	local cfg = configPath()
-	local cfgKey = settingsKey(cfg)
-	local targetOut = outputName()
-	local globalId = readGlobalWallpaperId(cfg)
-
-	-- Fast skip when unrelated keys in config.toml changed (single-display mode).
-	if not force and targetOut == "" and globalId ~= nil and lastWallpaperId == globalId and lastConfigKey == cfgKey then
+	if inFlight then
+		pendingSync = true
+		if force then
+			pendingForce = true
+		end
 		return
 	end
-	if inFlight then
+
+	local cfg = configPath()
+	local targetOut = outputName()
+	local aspect = targetOutputAspect(targetOut)
+	local cfgKey = settingsKey(cfg, aspect)
+	local watchState = readConfigWatchState(cfg)
+	local watchSig = watchState and watchState.signature or nil
+	local globalId = watchState and watchState.globalId or nil
+
+	-- Fast skip when unrelated keys in config.toml changed.
+	if not force and watchSig ~= nil and lastWatchSig == watchSig and lastConfigKey == cfgKey then
 		return
 	end
 
@@ -291,6 +432,13 @@ local function runSync(force)
 		"--seek",
 		tostring(videoSeekSeconds()),
 	}
+	if aspect ~= "" then
+		table.insert(argv, "--aspect")
+		table.insert(argv, aspect)
+	end
+	if autoThemeMode() then
+		table.insert(argv, "--compute-luma")
+	end
 	if targetOut ~= "" then
 		table.insert(argv, "--output")
 		table.insert(argv, targetOut)
@@ -306,22 +454,24 @@ local function runSync(force)
 	publish()
 
 	noctalia.runAsync(argv, function(result)
-		inFlight = false
 		if isSuspended() then
 			status.state = "suspended"
 			publish()
+			finishInFlight()
 			return
 		end
 		if not result then
 			status.state = "error"
 			status.error = "no command result"
 			publish()
+			finishInFlight()
 			return
 		end
 		if result.timedOut then
 			status.state = "error"
 			status.error = "extractor timed out"
 			publish()
+			finishInFlight()
 			return
 		end
 		local out = noctalia.string.trim(result.stdout or "")
@@ -332,6 +482,7 @@ local function runSync(force)
 				status.error = "empty output (exit " .. tostring(result.exitCode) .. ")"
 			end
 			publish()
+			finishInFlight()
 			return
 		end
 		local data, err = noctalia.json.decode(out)
@@ -339,6 +490,7 @@ local function runSync(force)
 			status.state = "error"
 			status.error = "invalid JSON: " .. tostring(err)
 			publish()
+			finishInFlight()
 			return
 		end
 		if not data.ok then
@@ -346,9 +498,12 @@ local function runSync(force)
 			status.wallpaper_id = tostring(data.id or "")
 			status.name = tostring(data.name or "")
 			status.type = tostring(data.type or "")
+			status.width = tonumber(data.width) or 0
+			status.height = tonumber(data.height) or 0
 			status.error = tostring(data.error or "unknown error")
 			noctalia.log("waywallen-colors: " .. status.error)
 			publish()
+			finishInFlight()
 			return
 		end
 
@@ -358,20 +513,30 @@ local function runSync(force)
 		status.type = tostring(data.type or "")
 		status.source = tostring(data.source or "")
 		status.still = still
-		status.width = 0
-		status.height = 0
+		status.width = tonumber(data.width) or 0
+		status.height = tonumber(data.height) or 0
 		status.display = tostring(data.display or "")
 		status.cached = data.cached == true
 		status.error = ""
 		status.state = "synced"
-		lastWallpaperId = status.wallpaper_id
+		lastWatchSig = watchSig
 
+		local applied = false
 		if still ~= "" and (force or still ~= lastStill) then
 			lastStill = still
 			noctalia.setWallpaper(still)
+			applied = true
 			noctalia.log("waywallen-colors: applied " .. still .. " (" .. status.source .. ")")
 		end
+
+		applyAutoThemeMode(data.luma, force)
+		if applied then
+			local title = status.name ~= "" and status.name or ("#" .. status.wallpaper_id)
+			maybeNotifySynced(title, status.type, status.source)
+		end
+
 		publish()
+		finishInFlight()
 	end, 25000)
 end
 
@@ -398,13 +563,14 @@ end
 
 noctalia.state.watch(SUSPEND_KEY, function()
 	if isSuspended() then
+		lastThemeMode = nil
 		restoreYield()
 		restoreWallpaper()
 		status.state = "suspended"
 		status.error = ""
 		publish()
 	else
-		lastWallpaperId = nil
+		lastWatchSig = nil
 		runSync(true)
 	end
 end)
@@ -412,7 +578,7 @@ end)
 noctalia.state.watch(SYNC_REQ_KEY, function(val)
 	if type(val) == "number" and val > lastSyncReq then
 		lastSyncReq = val
-		lastWallpaperId = nil
+		lastWatchSig = nil
 		runSync(true)
 	end
 end)
@@ -430,6 +596,10 @@ end
 
 function onConfigChanged()
 	lastConfigKey = nil
+	lastWatchSig = nil
+	if not autoThemeMode() then
+		lastThemeMode = nil
+	end
 	startWatcher()
 	runSync(true)
 end
@@ -437,13 +607,13 @@ end
 function onEnable()
 	captureSavedWallpaper()
 	startWatcher()
-	lastWallpaperId = nil
+	lastWatchSig = nil
 	runSync(true)
 end
 
 function onIpc(event, _payload)
 	if event == "sync" then
-		lastWallpaperId = nil
+		lastWatchSig = nil
 		runSync(true)
 	elseif event == "refresh" then
 		runSync(false)
